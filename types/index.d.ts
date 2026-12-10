@@ -19,6 +19,12 @@ declare module 'claude-code' {
       rows: SessionRow[]
       query: string
       status: string
+      /** Which list the pane shows: the sessions, or the projects to pick one from. */
+      view: 'sessions' | 'projects'
+      /** The tag of the one project whose sessions are shown; '' for every project. */
+      project: string
+      /** The search over the projects list. */
+      projectQuery: string
     }
   }
 }

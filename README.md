@@ -3,11 +3,12 @@
 A Claude Code plugin that gives sessions names that describe what they were about, and a searchable overview of your finished sessions.
 
 - **Names from the whole conversation.** Claude Code titles a session from its first prompt. This plugin renames the session after the first, second and third turn, then after every third turn, from a digest of the conversation so far. A session that drifts to another topic gets a new name; one that stays on topic keeps its name.
-- **`/sessions`**: a pane listing every session of every project, newest completion first, with a search field. Each row shows when the session last finished a turn, a project tag and the title.
+- **`/sessions`**: a pane listing every session of every project, newest completion first, with a search field. Each row shows when the session last finished a turn, a project tag and the title. A list of the projects narrows it to one.
 - **`cs` in the terminal.** Type `cs`, find the session, press Enter: it resumes right there, in its own folder. `/install-cs` sets it up, no editor needed.
 - **Project tags.** `[API]`, `[WEB]`, `[DOCS]`: a short tag for the repository the session belongs to. A session in a git worktree is tagged by the repository the worktree was made from, so all work on one project carries one tag.
 
 ```
+Project: all › (↑ Enter)
 Search: login
 3 of 134 sessions · Enter copies the resume command · Esc closes
 2026-10-20 07:48 [API]  OAuth login for the mobile client
@@ -55,6 +56,7 @@ Requirements: Claude Code with function-hook plugins (2.1.300 or newer) and `pyt
 
 - Type to search. Every word has to match somewhere in the title, the summary, the project tag, the path, the first or last prompt, or the session id. Case and diacritics are ignored (`skoleni` finds `Školení`). Type a tag the way the list shows it to see one project only: `[api]` finds the `[API]` sessions and not `[API2]`.
 - Sessions are sorted by their last completed turn, newest first.
+- **One project only.** Up from the search field reaches `Project: all ›` above it; Enter there lists the projects instead of the sessions: each with its tag, its folder, how many sessions it has and when it was last worked in, most recent first. Type to narrow them by tag or folder, Enter on one shows that project's sessions only, and the search then looks within them. `All projects`, the first row of that list, shows every session again. Handy when you are after an older project whose sessions have scrolled out of the list and you do not remember its tag.
 - Down moves from the search field to the list. Enter on a row copies `cd '<dir>' && claude --resume <id>` to the clipboard. `<dir>` is the directory the session's transcript is kept under, so the resume works for worktree sessions too. Opened by `cs`, Enter resumes the session instead.
 - Esc closes the pane.
 
