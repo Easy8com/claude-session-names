@@ -58,7 +58,9 @@ test('the overview lists sessions newest first and searches without diacritics',
       requestId: 'sessions',
       props: PANE_PROPS,
     })
-    const first = await ui.find({ type: 'Button' })
+    // The first Button switches to the projects; the sessions follow, newest first.
+    const [toProjects, first] = await ui.findAll({ type: 'Button' })
+    expect(toProjects?.text).toBe('Project: all › (↑ Enter)')
     expect(first?.key).toBe('newer')
     // A worktree of backend is tagged by the repository it comes from, not its own folder.
     expect(await ui.find({ type: 'Text', text: /\[BACKEND\]/ })).toBeDefined()
@@ -82,6 +84,73 @@ test('the overview lists sessions newest first and searches without diacritics',
     expect(await ui.find({ key: 'newer' })).toBeUndefined()
 
     await ui.input({ key: 'q', text: '', kind: 'change' })
+    await ui.unmount()
+  }
+})
+
+test('the projects list picks one project and shows only its sessions', async ($, on) => {
+  mock.store(on)
+  mock.clock(on)
+  mock.env(on, { HOME: '/home/t' })
+  // A shop session that mentions the backend tag must not show under [BACKEND].
+  const mention = {
+    ...SCANNED[1]!,
+    id: 'mention',
+    customTitle: 'Notes',
+    lastPrompt: 'compare with [backend]',
+    lastDoneAt: '2026-10-10T10:00:00.000Z',
+  }
+  on('process.run', () => ({
+    value: {
+      exitCode: 0,
+      stdout: JSON.stringify([...SCANNED, mention]),
+      stderr: '',
+      isStdoutTruncated: false,
+      isStderrTruncated: false,
+    },
+  }))
+  on('ui.open', () => ({ value: { isPlaced: true as const } }))
+  on('fs.exists', () => ({ value: false }))
+
+  await $.command.run({
+    command: 'sessions',
+    args: '',
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: true, columns: 160 },
+  })
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({
+      plugin: 'session-names',
+      surface,
+      component: 'Pane',
+      requestId: 'sessions',
+      props: PANE_PROPS,
+    })
+
+    await ui.press({ key: 'to-projects' })
+    expect(await ui.find({ type: 'Text', text: /2 of 2 projects/ })).toBeDefined()
+    // Newest activity first, with the folder that tells an unknown tag apart.
+    const keys = (await ui.findAll({ type: 'Button' })).map(b => b.key)
+    expect(keys).toEqual(['to-sessions', 'project:', 'project:SHOP', 'project:BACKEND'])
+    expect((await ui.find({ key: 'project:BACKEND' }))?.text).toMatch(/\[BACKEND\] +~\/code\/backend · 1 session$/)
+
+    // The search here looks at the tag and the folder.
+    await ui.input({ key: 'pq', text: 'code/back', kind: 'change' })
+    expect(await ui.find({ key: 'project:BACKEND' })).toBeDefined()
+    expect(await ui.find({ key: 'project:SHOP' })).toBeUndefined()
+
+    await ui.press({ key: 'project:BACKEND' })
+    expect(await ui.find({ key: 'older' })).toBeDefined()
+    expect(await ui.find({ key: 'newer' })).toBeUndefined()
+    expect(await ui.find({ key: 'mention' })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: /1 of 1 sessions/ })).toBeDefined()
+    expect((await ui.find({ key: 'to-projects' }))?.text).toBe('Project: [BACKEND] ~/code/backend › (↑ Enter)')
+
+    // All projects, the first row of the list, shows every session again.
+    await ui.press({ key: 'to-projects' })
+    await ui.press({ key: 'project:' })
+    expect(await ui.find({ type: 'Text', text: /3 of 3 sessions/ })).toBeDefined()
+    expect(await ui.find({ key: 'mention' })).toBeDefined()
     await ui.unmount()
   }
 })

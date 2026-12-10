@@ -10,6 +10,9 @@ const DIGEST_CHARS = 14000
 const rows = atom({ plugin: 'session-names', key: 'rows' } as const, [])
 const query = atom({ plugin: 'session-names', key: 'query' } as const, '')
 const status = atom({ plugin: 'session-names', key: 'status' } as const, '')
+const view = atom({ plugin: 'session-names', key: 'view' } as const, 'sessions')
+const project = atom({ plugin: 'session-names', key: 'project' } as const, '')
+const projectQuery = atom({ plugin: 'session-names', key: 'projectQuery' } as const, '')
 
 // What the plugin remembers per session in $.store, under `s:<id>`.
 type Named = {
@@ -287,8 +290,38 @@ function when(iso: string) {
   return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`
 }
 
+// One row of the projects list: a tag and the sessions under it, newest first.
+type Project = { tag: string; origins: string[]; count: number; lastDoneAt: string }
+
+// Grouped by tag, as the sessions list shows and filters them: TMP or an alias can span
+// several folders. The rows come newest first, so the projects do too.
+function projectsOf(list: readonly SessionRow[]): Project[] {
+  const byTag = new Map<string, Project>()
+  for (const row of list) {
+    const known = byTag.get(row.tag)
+    if (!known) {
+      byTag.set(row.tag, { tag: row.tag, origins: [row.origin], count: 1, lastDoneAt: row.lastDoneAt })
+      continue
+    }
+    known.count += 1
+    if (!known.origins.includes(row.origin)) known.origins.push(row.origin)
+  }
+
+  return [...byTag.values()]
+}
+
+const tilde = (path: string, home: string) =>
+  home && (path === home || path.startsWith(`${home}/`)) ? `~${path.slice(home.length)}` : path
+
+function matchesProject(p: Project, words: readonly string[], home: string) {
+  const hay = fold([`[${p.tag}]`, ...p.origins, ...p.origins.map(o => tilde(o, home))].join(' '))
+
+  return words.every(w => hay.includes(w))
+}
+
 async function tagProjects($: EngineInterface, untagged: readonly string[]) {
-  const used = [...new Set((await read($, rows)).map(r => r.tag))]
+  const before = await read($, rows)
+  const used = [...new Set(before.map(r => r.tag))]
   const made = await generateTags($, untagged, used)
   await update($, rows, list =>
     list.map(r => {
@@ -296,6 +329,10 @@ async function tagProjects($: EngineInterface, untagged: readonly string[]) {
       return tag ? { ...r, tag } : r
     }),
   )
+  // A project picked while its folder name stood in for the tag stays picked.
+  const picked = await read($, project)
+  const renamed = before.find(r => r.tag === picked && made[r.origin])
+  if (picked && renamed) await update($, project, () => made[renamed.origin] ?? picked)
 }
 
 // `cs` starts Claude Code with /sessions and this variable naming an empty file: Enter writes
@@ -371,6 +408,9 @@ async function installCs($: EngineInterface, isRemoval: boolean): Promise<string
 
 async function openOverview($: EngineInterface, initial: string) {
   await update($, query, () => initial)
+  await update($, view, () => 'sessions')
+  await update($, project, () => '')
+  await update($, projectQuery, () => '')
   await update($, status, () => 'Loading sessions…')
   await $.ui.open({ id: PANE, title: 'Sessions', focus: true, closeOnEscape: true })
   try {
@@ -468,14 +508,97 @@ export const register: Register = on => {
     const table = $.ui.resolve(e)
     const { Box, Text, Button } = table
     const list = await read($, rows)
-    const q = await read($, query)
     const note = await read($, status)
-    const words = fold(q).split(/\s+/).filter(Boolean)
-    const found = words.length ? list.filter(r => matches(r, words)) : list
-    const room = Math.max(3, (e.viewport?.rows ?? 30) - 6)
+    const shown = await read($, view)
+    const picked = await read($, project)
+    const home = (await $.env.get('HOME')) ?? ''
+    const room = Math.max(3, (e.viewport?.rows ?? 30) - 7)
     const width = e.props.bodyColumns
-    const tagWidth = Math.max(1, ...found.slice(0, room).map(r => r.tag.length))
     const pick = await pickFile($)
+
+    // The Button pressed is gone after the redraw: the ring goes to the field of the new view.
+    const focus = (key: string) => {
+      void $.ui.focus({ requestId: PANE, key }).catch(() => undefined)
+    }
+    const show = async (next: 'sessions' | 'projects', tag?: string) => {
+      if (tag !== undefined) {
+        await update($, project, () => tag)
+        await update($, query, () => '')
+      }
+      if (next === 'projects') await update($, projectQuery, () => '')
+      await update($, view, () => next)
+      focus(next === 'projects' ? 'pq' : 'q')
+    }
+
+    const field = (key: string, value: string, placeholder: string, set: (value: string) => void) =>
+      'Input' in table ? (
+        <table.Input
+          key={key}
+          label="Search"
+          placeholder={placeholder}
+          value={value}
+          autoFocus
+          onInput={set}
+          onSubmit={set}
+        />
+      ) : (
+        value && <Text>Search: {value}</Text>
+      )
+
+    if (shown === 'projects') {
+      const q = await read($, projectQuery)
+      const words = fold(q).split(/\s+/).filter(Boolean)
+      const all = projectsOf(list)
+      const found = words.length ? all.filter(p => matchesProject(p, words, home)) : all
+      // The All projects row takes one of the lines.
+      const fits = words.length ? room : room - 1
+      const tagWidth = Math.max(1, ...found.slice(0, fits).map(p => p.tag.length))
+
+      return (
+        <Box flexDirection="column">
+          <Box flexDirection="row">
+            <Button key="to-sessions" plain dimColor onPress={() => void show('sessions')}>
+              ‹ Sessions
+            </Button>
+          </Box>
+          {field('pq', q, 'tag or folder', value => void update($, projectQuery, () => value))}
+          <Text dimColor>
+            {note ||
+              `${found.length} of ${all.length} projects · Enter shows its sessions · ${pick ? 'Esc cancels' : 'Esc closes'}`}
+          </Text>
+          {!words.length && (
+            <Button key="project:" plain onPress={() => void show('sessions', '')}>
+              <Text dimColor>{''.padEnd(17)}</Text>
+              {'All projects'}
+              <Text dimColor>{` · ${list.length} sessions`}</Text>
+            </Button>
+          )}
+          {found.slice(0, fits).map(p => {
+            const more = p.origins.length > 1 ? ` +${p.origins.length - 1}` : ''
+            const count = `${more} · ${p.count} ${p.count === 1 ? 'session' : 'sessions'}`
+
+            return (
+              <Button key={`project:${p.tag}`} plain onPress={() => void show('sessions', p.tag)}>
+                <Text dimColor>{when(p.lastDoneAt)} </Text>
+                <Text color={tagColor(p.tag)}>{`[${p.tag}]`.padEnd(tagWidth + 3)}</Text>
+                {clip(tilde(p.origins[0] ?? '', home), Math.max(20, width - tagWidth - 21 - count.length))}
+                <Text dimColor>{count}</Text>
+              </Button>
+            )
+          })}
+          {found.length > fits && <Text dimColor>… {found.length - fits} more, narrow the search</Text>}
+        </Box>
+      )
+    }
+
+    const q = await read($, query)
+    const words = fold(q).split(/\s+/).filter(Boolean)
+    // A picked project is an exact filter on the tag, not a word of the search: a session
+    // elsewhere that mentions [DEV] stays out.
+    const scope = picked ? list.filter(r => r.tag === picked) : list
+    const found = words.length ? scope.filter(r => matches(r, words)) : scope
+    const tagWidth = Math.max(1, ...found.slice(0, room).map(r => r.tag.length))
+    const origin = scope[0]?.origin
 
     const resume = async (row: SessionRow) => {
       if (pick) {
@@ -490,22 +613,19 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column">
-        {'Input' in table ? (
-          <table.Input
-            key="q"
-            label="Search"
-            placeholder="words from title, summary, prompt or path"
-            value={q}
-            autoFocus
-            onInput={value => void update($, query, () => value)}
-            onSubmit={value => void update($, query, () => value)}
-          />
-        ) : (
-          q && <Text>Search: {q}</Text>
-        )}
+        <Box flexDirection="row">
+          <Button key="to-projects" plain onPress={() => void show('projects')}>
+            <Text dimColor>Project: </Text>
+            {picked ? <Text color={tagColor(picked)}>{`[${picked}]`}</Text> : <Text>all</Text>}
+            <Text dimColor>
+              {`${picked ? ` ${clip(tilde(origin ?? '', home), Math.max(10, width - picked.length - 26))}` : ''} › (↑ Enter)`}
+            </Text>
+          </Button>
+        </Box>
+        {field('q', q, 'words from title, summary, prompt or path', value => void update($, query, () => value))}
         <Text dimColor>
           {note ||
-            `${found.length} of ${list.length} sessions · ${pick ? 'Enter resumes it here · Esc cancels' : 'Enter copies the resume command · Esc closes'}`}
+            `${found.length} of ${scope.length} sessions · ${pick ? 'Enter resumes it here · Esc cancels' : 'Enter copies the resume command · Esc closes'}`}
         </Text>
         {found.slice(0, room).map(row => (
           <Button key={row.id} plain onPress={() => void resume(row)}>
